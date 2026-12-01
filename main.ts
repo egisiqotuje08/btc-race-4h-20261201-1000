@@ -163,7 +163,7 @@ class RaceBot {
     return Math.max(1, Math.min(10, n));
   }
 
-  private startSell(state: BarsState, qty: bigint): Order[] {
+  private startSell(state: BarsState, qty: bigint, closes: number[]): Order[] {
     if (this.kind === 'dip') this.dipBlocked = true;
     this.sellMode = state.value(this.symbol, qty) >= TEN_MIN ? 'ten' : 'eq';
     this.sellDelay = 0;
@@ -172,10 +172,10 @@ class RaceBot {
     this.sellLeft = Math.min(this.sellN(state, qty, false), room);
     this.buyLeft = 0;
     this.rebuyPending = false;
-    return this.sellOne(state, qty);
+    return this.sellOne(state, qty, closes);
   }
 
-  private sellOne(state: BarsState, qty: bigint, closes: number[] = []): Order[] {
+  private sellOne(state: BarsState, qty: bigint, closes: number[]): Order[] {
     if (this.sellLeft <= 0 || qty <= 0n) {
       this.sellLeft = 0;
       this.kind = null;
@@ -325,11 +325,11 @@ class RaceBot {
         return [];
       }
       if (this.ladderOn) {
-        if (chg <= -0.018) return this.startSell(state, qty);
+        if (chg <= -0.018) return this.startSell(state, qty, closes);
         return this.ladderBuy(state, close);
       }
       if (this.buyLeft > 0) {
-        if (chg <= -0.018) return this.startSell(state, qty);
+        if (chg <= -0.018) return this.startSell(state, qty, closes);
         return this.buyOne(state);
       }
       let exitNow = false;
@@ -355,7 +355,7 @@ class RaceBot {
         exitNow = true;
         this.xr = 'trail';
       }
-      if (exitNow) return this.startSell(state, qty);
+      if (exitNow) return this.startSell(state, qty, closes);
       const projected = trades + this.sellN(state, qty, true);
       const lateGuarantee = seq >= total - 40 && projected < 20;
       if (
