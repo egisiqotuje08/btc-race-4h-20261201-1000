@@ -10,23 +10,28 @@
 //
 //   - Dip entry: when the close is >0.3% under the window's first close within the first 90 bars,
 //     buy 10 slices on a ladder: slice k+1 only at a close 8bps under the trigger step, completing
-//     early once price recovers +6bps over the trigger or after 25 bars. A deep capitulation
+//     early once price recovers +4bps over the trigger or after 25 bars. A deep capitulation
 //     (ret_start < -0.8% with r30 < -0.3%) is skipped; a deep dip with r30 >= -0.3% takes 4 slices.
 //     Later dips: r120 < -0.5%, or seq > 90 with ret_start < -0.6% and r30 > 0 (8 slices). At most
 //     one dip trip: after a dip exit the dip leg is blocked for the window.
-//   - Momentum entry: arm when r60 > +0.3%, enter on a 0.2% pullback from the armed high (or after
-//     25 bars), 10 slices one per bar; disarm if r60 turns negative. Buying the pullback instead of
+//   - Momentum entry: arm when r60 > +0.3%, enter on a 0.28% pullback from the armed high (or after
+//     28 bars), 10 slices one per bar; disarm if r60 turns negative. Buying the pullback instead of
 //     the breakout close keeps the entry off the local top.
-//   - Fallback: if nothing has entered by bar 110, buy 10 slices. Late: from bar 120 with
-//     ret_start > -0.4%, 7 slices. Pace trips (3 slices, quick exit) only as guardrail insurance
-//     when filled trades project under 20 late in the window.
+//   - Fallback: if nothing has entered by bar 105, buy 9 slices — 6 slices when the window is
+//     already down >0.6% (less exposure into a falling tape), 8 slices when the 60-bar range is
+//     under 0.4% with |ret_start| < 0.2% (flat windows bleed fees, so size down). Late: from bar
+//     120 with ret_start > -0.4%, 7 slices. After the first trip, no fresh entry while
+//     ret_start < -0.6% and r60 < +0.2% (second trips into down-drift were the largest losses in
+//     walk-forward); pace trips (3 slices, quick exit) remain as guardrail insurance when filled
+//     trades project under 20 late in the window.
 //   - Exits: stop at -1.8% from the entry close or -1.4% of position value versus cost; trailing
-//     stop 1.8% under the peak once held 25+ bars; a peak harvest at +0.28% over entry with r30 < 0
-//     after 45+ bars held (the bounce is fading: bank it and block re-entry), unless the window
-//     itself is trending (ret_start > +0.8%), where the trail tightens to 1.0% and the position
-//     rides. Staged selling starts at bar total-16; harvest/stop exits sell 3 clips per bar, other
-//     exits sell one clip per bar into strength (a down bar defers a clip, at most 5 times).
-//   - Adds: one $100 slice every 15 bars while chg > -0.5%, up to 10 slices bought.
+//     stop 1.8% under the peak once held 25+ bars, tightening to 1.4% once the peak is +0.8% over
+//     entry; a peak harvest at +0.28% over entry with r30 < 0 after 45+ bars held (the bounce is
+//     fading: bank it and block re-entry), unless the window itself is trending
+//     (ret_start > +0.8%), where the trail tightens to 1.0% and the position rides. Staged selling
+//     starts at bar total-16; harvest/stop exits sell 3 clips per bar, other exits sell one clip
+//     per bar into strength (a down bar defers a clip, at most 5 times).
+//   - Adds: one $100 slice every 15 bars while chg > 0%, up to 10 slices bought.
 //
 // Dev mode (1440 bars): EMA45 > EMA150 with ret120 > +0.4% and ret240 > 0 buys all cash; exit on
 // trend break, ret120 < -0.3%, or a 1% trail from the peak. EMAs seed on the mean of their first
@@ -250,7 +255,7 @@ class RaceBot {
     }
     const bought = this.slicesBought;
     const level = this.ladderTrigger * (1 - bought * 0.0008);
-    const complete = close >= this.ladderTrigger * (1 + 0.0006) || state.seq >= this.ladderSeq + 25;
+    const complete = close >= this.ladderTrigger * (1 + 0.0004) || state.seq >= this.ladderSeq + 25;
     if (close <= level || complete || bought === 0) {
       this.ladderLeft -= 1;
       this.slicesBought += 1;
@@ -351,7 +356,13 @@ class RaceBot {
         this.xr = 'peaktp';
         this.harvested = true;
         this.entries = 3;
-      } else if (held >= 25 && this.peak !== null && close < this.peak * (1 - (this.tpDone ? 0.01 : 0.018))) {
+      } else if (
+        held >= 25 &&
+        this.peak !== null &&
+        close <
+          this.peak *
+            (1 - (this.tpDone ? 0.01 : this.entryClose && this.peak / this.entryClose - 1 >= 0.008 ? 0.014 : 0.018))
+      ) {
         exitNow = true;
         this.xr = 'trail';
       }
@@ -378,7 +389,7 @@ class RaceBot {
         this.kind !== 'pace' &&
         this.slicesBought < 10 &&
         seq - this.lastAddSeq >= 15 &&
-        chg > -0.005 &&
+        chg > 0 &&
         state.cash >= this.minNotional &&
         seq < total - 40
       ) {
@@ -391,6 +402,28 @@ class RaceBot {
 
     if (seq <= this.cooldownUntil || seq >= total - 12) return [];
     if (state.cash < this.minNotional) return [];
+
+    if (this.entries === 0 && seq >= 105 && closes.length >= 60) {
+      const seg = closes.slice(-60);
+      const range60 = (Math.max(...seg) - Math.min(...seg)) / close;
+      if (range60 < 0.004 && Math.abs(retStart) < 0.002) {
+        return this.startBuy(state, 'fallback', 8, close);
+      }
+    }
+    if (this.entries === 0 && seq >= 105 && retStart < -0.006) {
+      return this.startBuy(state, 'fallback', 6, close);
+    }
+    if (this.entries >= 1 && retStart < -0.006 && (r60 === null || r60 < 0.002)) {
+      const paceThr = this.harvested ? 20 : 22;
+      if (trades < paceThr && seq >= 130) {
+        const tripsNeeded = Math.floor((22 - trades + 5) / 6);
+        const barsLeft = total - 12 - seq;
+        if ((r30 !== null && r30 > 0) || barsLeft <= tripsNeeded * 16) {
+          return this.startBuy(state, 'pace', 3, close);
+        }
+      }
+      return [];
+    }
 
     if (this.entries < 3) {
       const dipSig = seq <= 90 && retStart < -0.003 && !this.dipBlocked;
@@ -408,7 +441,7 @@ class RaceBot {
         if (close > this.momArmHigh) this.momArmHigh = close;
         if (r60 !== null && r60 < 0) {
           this.momArmSeq = null;
-        } else if (close < this.momArmHigh * (1 - 0.002) || seq >= this.momArmSeq + 25) {
+        } else if (close < this.momArmHigh * (1 - 0.0028) || seq >= this.momArmSeq + 28) {
           this.momArmSeq = null;
           return this.startBuy(state, 'mom', 10, close);
         }
@@ -423,8 +456,8 @@ class RaceBot {
         return this.startBuy(state, 'late', 7, close);
       }
     }
-    if (this.entries === 0 && seq >= 110) {
-      return this.startBuy(state, 'fallback', 10, close);
+    if (this.entries === 0 && seq >= 105) {
+      return this.startBuy(state, 'fallback', 9, close);
     }
     const paceThr = this.harvested ? 20 : 22;
     if (trades < paceThr && seq >= 130) {
