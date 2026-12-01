@@ -136,10 +136,15 @@ class RaceBot {
   xr: 'end' | 'stop' | 'peaktp' | 'trail' | 'pace' = 'end';
   harvested = false;
 
-  constructor(
-    private symbol: string,
-    private minNotional: bigint,
-  ) {}
+  // Erasable TypeScript only: the grader strips types, so fields are declared and assigned
+  // explicitly instead of constructor parameter properties.
+  symbol: string;
+  minNotional: bigint;
+
+  constructor(symbol: string, minNotional: bigint) {
+    this.symbol = symbol;
+    this.minNotional = minNotional;
+  }
 
   private buy(notional: bigint): Order {
     return { side: 'buy', symbol: this.symbol, notional_quote_units: notional, max_slippage_bps: SLIP_RACE };
